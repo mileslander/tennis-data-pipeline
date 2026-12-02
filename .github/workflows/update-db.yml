@@ -24,6 +24,9 @@ jobs:
         with:
           python-version: "3.14"
 
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
       - name: Download previous database
         run: gh release download db-latest --pattern tennis_data.db
 
