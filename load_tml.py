@@ -5,6 +5,34 @@ from rankings_pdf import load_atp_singles_pdf
 import os
 from datetime import timezone, datetime
 
+MATCH_TABLES = ("ATPMatches", "WTAMatches")
+
+# Expose loader.is_walkover to SQL so the cleanup, the check and the count
+# comparison all use the same definition as the CSV loaders.
+def register_functions(conn: sqlite3.Connection):
+    conn.create_function("is_walkover", 1, loader.is_walkover, deterministic=True)
+
+def count_walkovers(conn: sqlite3.Connection, table: str) -> int:
+    if not conn.execute("select 1 from sqlite_schema where type='table' and name=?", (table,)).fetchone():
+        return 0
+    (count,) = conn.execute(f"select count(*) from {table} where is_walkover(score)").fetchone()
+    return count
+
+# Walkovers are skipped at load time; this also clears any that got in another way
+def delete_walkovers(conn: sqlite3.Connection):
+    for table in MATCH_TABLES:
+        cur = conn.execute(f"delete from {table} where is_walkover(score)")
+        if cur.rowcount:
+            print(f"Deleted {cur.rowcount} walkover rows from {table}")
+    conn.commit()
+
+# Fail the build if any walkover match is left
+def verify_no_walkovers(conn: sqlite3.Connection):
+    for table in MATCH_TABLES:
+        count = count_walkovers(conn, table)
+        if count:
+            raise ValueError(f"{table} still has {count} walkover rows")
+
 # Get most recent tournament date from tennis_data.db
 def get_last_tournament(conn: sqlite3.Connection) -> str:
     cursor = conn.execute("SELECT MAX(date) FROM Tournaments")
@@ -35,6 +63,10 @@ def compare_counts(old_conn: sqlite3.Connection, new_conn: sqlite3.Connection):
     new = dict(new_conn.execute("select table_name, row_count from TableCounts"))
 
     for table, old_count in old.items():
+        # Builds before walkovers were dropped counted them; compare against
+        # what the old build would have had without them.
+        if table in MATCH_TABLES:
+            old_count -= count_walkovers(old_conn, table)
         if table not in new:
             raise ValueError(f"{table} missing from new build")
         if new[table] < old_count:
@@ -58,6 +90,7 @@ def populate_metadata(new_conn):
         return
     
     old_conn = sqlite3.connect(f"file:{old_path}?mode=ro", uri=True)
+    register_functions(old_conn)
 
     try:
         old_schema = get_schema(old_conn)
@@ -100,6 +133,7 @@ def load_tml():
     tmp.unlink(missing_ok=True)
 
     new_conn = sqlite3.connect(tmp)
+    register_functions(new_conn)
     new_conn.executescript(Path("tennis_schema.sql").read_text())
 
     loaded_count = 0
@@ -132,6 +166,9 @@ def load_tml():
         # week's rankings (the next daily run retries) and flag it in Actions.
         new_conn.rollback()
         print(f"::warning title=Rankings skipped::{type(e).__name__}: {e}")
+
+    delete_walkovers(new_conn)
+    verify_no_walkovers(new_conn)
 
     populate_metadata(new_conn)
 

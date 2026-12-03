@@ -1,6 +1,13 @@
 import sqlite3
 import csv
+import re
 from pathlib import Path 
+
+# Walkovers were never played, so official records (head-to-heads, win-loss)
+# leave them out and so do we. Normalize away case, spaces and punctuation so
+# 'W/O', 'w/o', 'WO', 'W.O.', 'Walkover', 'Walk-over' all match. Retirements
+# ('RET') and defaults ('DEF') were partly played and are kept.
+WALKOVER_SCORES = {"WO", "WALKOVER"}
 
 class loader:
 
@@ -12,6 +19,11 @@ class loader:
             return None
         value = value.strip()
         return value if value else None
+
+    def is_walkover(score):
+        if score is None:
+            return False
+        return re.sub(r"[\s./-]", "", score).upper() in WALKOVER_SCORES
 
     def iso_date(v):
         v = loader.clean(v)
@@ -89,6 +101,9 @@ class loader:
                     'l_1stWon', 'l_2ndWon', 'l_SvGms', 'l_bpSaved', 'l_bpFaced'
                 ]]
 
+                if loader.is_walkover(values[12]):  # score
+                    continue
+
                 cursor.execute(
                     """
                     insert or ignore into ATPMatches (tourney_id, match_num, wid, wseed, wname, wrank,
@@ -124,6 +139,9 @@ class loader:
                     'w_2ndWon', 'w_SvGms', 'w_bpSaved', 'w_bpFaced', 'l_ace', 'l_df', 'l_svpt', 'l_1stIn',
                     'l_1stWon', 'l_2ndWon', 'l_SvGms', 'l_bpSaved', 'l_bpFaced'
                 ]]
+
+                if loader.is_walkover(values[12]):  # score
+                    continue
 
                 cursor.execute(
                     """
