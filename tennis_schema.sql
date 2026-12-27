@@ -1,4 +1,4 @@
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 
 create table ATPMatches
     (tourney_id         integer,
@@ -127,6 +127,17 @@ create table Rankings
 );
 
 create index idx_rankings_date on Rankings(date);
+
+-- Links each Sackmann player ID to one pid. Players that TML does not have
+-- use pid 'S' || sackmann_id.
+create table PlayerIds
+    (sackmann_id    text primary key,
+     pid            text not null,
+     method         text,
+     foreign key (pid) references Players(pid)
+);
+
+create index idx_playerids_pid on PlayerIds(pid);
 
 create table Metadata
     (built_at           text,
