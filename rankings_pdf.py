@@ -47,6 +47,15 @@ def ioc(code: str | None) -> str | None:
     return ISO_TO_IOC.get(code, code)
 
 
+# The PDF may use umlauts where TML spells them out ("Schwärzler" vs
+# "Schwaerzler"). normalize() alone gives "schwarzler", which matches neither.
+UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"})
+
+
+def expand_umlauts(name: str) -> str:
+    return unicodedata.normalize("NFC", name).translate(UMLAUTS)
+
+
 def normalize(name: str) -> str:
     name = unicodedata.normalize("NFKD", name)
     name = "".join(c for c in name if not unicodedata.combining(c))
@@ -121,7 +130,11 @@ def build_name_index(conn: sqlite3.Connection) -> dict[str, list[tuple]]:
 
 
 def match_pid(row: dict, index: dict) -> str | None:
-    candidates = index.get(normalize(row["name"])) or index.get(compact(row["name"]))
+    candidates = None
+    for name in (row["name"], expand_umlauts(row["name"])):
+        candidates = index.get(normalize(name)) or index.get(compact(name))
+        if candidates:
+            break
     if not candidates:
         return None
     if len(candidates) > 1 and row["nat"]:

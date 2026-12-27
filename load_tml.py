@@ -7,6 +7,11 @@ from datetime import timezone, datetime
 
 MATCH_TABLES = ("ATPMatches", "WTAMatches")
 
+# TML occasionally removes duplicate matches and tournaments, so a table may
+# shrink slightly. 0.05% is ~184 ATP matches, less than the smallest season
+# file (1967, 386 matches), so a missing season still fails the build.
+MAX_SHRINK = 0.0005
+
 # Expose loader.is_walkover to SQL so the cleanup, the check and the count
 # comparison all use the same definition as the CSV loaders.
 def register_functions(conn: sqlite3.Connection):
@@ -57,7 +62,8 @@ def populate_table_counts(conn: sqlite3.Connection):
 
     conn.commit()
 
-# Verify that old count < new count < 101% * old count
+# Verify that 99.95% * old count <= new count <= 101% * old count.
+# Rankings may not shrink at all: its history is copied from the old build.
 def compare_counts(old_conn: sqlite3.Connection, new_conn: sqlite3.Connection):
     old = dict(old_conn.execute("select table_name, row_count from TableCounts"))
     new = dict(new_conn.execute("select table_name, row_count from TableCounts"))
@@ -69,8 +75,11 @@ def compare_counts(old_conn: sqlite3.Connection, new_conn: sqlite3.Connection):
             old_count -= count_walkovers(old_conn, table)
         if table not in new:
             raise ValueError(f"{table} missing from new build")
-        if new[table] < old_count:
+        max_shrink = 0 if table == "Rankings" else MAX_SHRINK
+        if new[table] < old_count * (1 - max_shrink):
             raise ValueError(f"{table} shrank: {old_count} -> {new[table]}")
+        if new[table] < old_count:
+            print(f"::warning title={table} shrank slightly::{old_count} -> {new[table]}")
         # Rankings grow by a whole week (~1,400 rows) at a time, so only the shrink check applies
         if table != "Rankings" and new[table] > old_count * 1.01:
             raise ValueError(f"{table} grew greater than 1%: {old_count} -> {new[table]}") 
