@@ -1,11 +1,14 @@
 from pathlib import Path
 import sqlite3
 from load_data import loader
-from rankings_pdf import load_atp_singles_pdf
+from rankings_pdf import build_name_index, load_atp_singles_pdf
+from sackmann_rankings import (active_name_index, carry_forward_rankings,
+                               load_sackmann, verify_player_links)
 import os
 from datetime import timezone, datetime
 
 MATCH_TABLES = ("ATPMatches", "WTAMatches")
+OLD_DB = Path("tennis_data.db")
 
 # TML occasionally removes duplicate matches and tournaments, so a table may
 # shrink slightly. 0.05% is ~184 ATP matches, less than the smallest season
@@ -63,7 +66,7 @@ def populate_table_counts(conn: sqlite3.Connection):
     conn.commit()
 
 # Verify that 99.95% * old count <= new count <= 101% * old count.
-# Rankings may not shrink at all: its history is copied from the old build.
+# Rankings may not shrink at all: past weeks are never dropped.
 def compare_counts(old_conn: sqlite3.Connection, new_conn: sqlite3.Connection):
     old = dict(old_conn.execute("select table_name, row_count from TableCounts"))
     new = dict(new_conn.execute("select table_name, row_count from TableCounts"))
@@ -94,7 +97,7 @@ def populate_metadata(new_conn):
         (datetime.now(timezone.utc).isoformat(), new_schema, get_last_tournament(new_conn)))
     new_conn.commit()
 
-    old_path = Path("tennis_data.db")
+    old_path = OLD_DB
     if not old_path.exists():
         return
     
@@ -115,20 +118,6 @@ def populate_metadata(new_conn):
 
     finally:
         old_conn.close()
-
-def carry_forward_rankings(new_conn: sqlite3.Connection):
-    old_path = Path("tennis_data.db")
-    if not old_path.exists():
-        return
-
-    new_conn.execute("attach database ? as old", (str(old_path),))
-    try:
-        if new_conn.execute("select 1 from old.sqlite_schema where name = 'Rankings'").fetchone():
-            cur = new_conn.execute("insert or ignore into Rankings select pid, rank, points, date from old.Rankings")
-            print(f"Carried forward {cur.rowcount} ranking rows")
-        new_conn.commit()
-    finally:
-        new_conn.execute("detach database old")
 
 def load_tml():
     if not Path("./tml-data").exists():
@@ -165,11 +154,15 @@ def load_tml():
 
     print(f"Loaded {loaded_count} match and player records")
 
-    # Rankings sources only publish the current week, so history lives in
-    # the previous build: copy it forward, then add this week from the PDF.
-    carry_forward_rankings(new_conn)
+    # Rankings come from three places: Sackmann's history up to 2024 (in the
+    # repo), later weeks from the previous build, and this week from the PDF.
+    # The name index is built first so it holds TML players only.
+    tml_names = build_name_index(new_conn)
+    load_sackmann(new_conn)
+    carry_forward_rankings(new_conn, OLD_DB)
     try:
-        load_atp_singles_pdf(data_directory / "atp_singles_rankings.pdf", new_conn)
+        load_atp_singles_pdf(data_directory / "atp_singles_rankings.pdf", new_conn, tml_names,
+                             lambda week: active_name_index(new_conn, week))
     except Exception as e:
         # A rankings failure must not block publishing matches: skip this
         # week's rankings (the next daily run retries) and flag it in Actions.
@@ -178,11 +171,12 @@ def load_tml():
 
     delete_walkovers(new_conn)
     verify_no_walkovers(new_conn)
+    verify_player_links(new_conn, OLD_DB)
 
     populate_metadata(new_conn)
 
     new_conn.close()
-    os.replace(tmp, "tennis_data.db")
+    os.replace(tmp, OLD_DB)
     
 if __name__ == "__main__":
     load_tml()

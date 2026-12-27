@@ -144,18 +144,32 @@ def match_pid(row: dict, index: dict) -> str | None:
     return candidates[0][0]
 
 
-def load_atp_singles_pdf(pdf_path, conn: sqlite3.Connection) -> int:
-    """Insert the PDF's week into Rankings. Players and matches must already be loaded."""
+def load_atp_singles_pdf(pdf_path, conn: sqlite3.Connection, index: dict, fallback) -> int:
+    """Insert the PDF's week into Rankings.
+
+    index is build_name_index() of the TML players. Rows it can't match are
+    looked up in fallback(date), {(name key, country): [pid]}, which holds
+    the players who are not in TML.
+    """
     print(f"loading rankings from {pdf_path}")
     date, rows = parse_atp_singles(pdf_path)
-    index = build_name_index(conn)
+    others = fallback(date)
 
     matched, unmatched = [], []
+    used = set()
     for row in rows:
         pid = match_pid(row, index)
+        if pid is None:
+            # The PDF leaves the country blank for Russia and Belarus
+            countries = [row["nat"]] if row["nat"] else ["RUS", "BLR"]
+            found = [p for nat in countries for p in others.get((compact(row["name"]), nat), [])]
+            if len(found) == 1 and found[0] not in used:
+                pid = found[0]
+                used.add(pid)
         (matched if pid else unmatched).append((pid, row))
 
-    print(f"  {date}: {len(rows)} parsed, {len(matched)} matched, {len(unmatched)} unmatched")
+    print(f"  {date}: {len(rows)} parsed, {len(matched)} matched, {len(unmatched)} unmatched "
+          f"({len(used)} matched to players not in TML)")
     for _, row in unmatched[:20]:
         print(f"  unmatched: #{row['rank']} {row['name']} ({row['nat']})")
 
